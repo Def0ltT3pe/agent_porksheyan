@@ -1,20 +1,19 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 import secrets
 from datetime import datetime
 
 from app.database import SessionLocal, engine
 from app import models
 
-# Создаём таблицы при старте
+# Создаём таблицы
 models.Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Agent Diagnostic System")
 
 
-# Dependency для получения сессии БД
+# --- DB dependency ---
 def get_db():
     db = SessionLocal()
     try:
@@ -23,133 +22,197 @@ def get_db():
         db.close()
 
 
-# --- Pydantic схемы для запросов/ответов ---
-class AgentRegister(BaseModel):
-    name: str
-
-
-class HeartbeatRequest(BaseModel):
-    agent_id: int
-    token: str
-
-
-class TaskCreate(BaseModel):
-    agent_id: int
-    type: str
-    payload: Dict[str, Any]
-
-
-class TaskResultSubmit(BaseModel):
-    status: str  # "done" или "failed"
-    result: Optional[str] = None
-    logs: Optional[str] = None
-
-
-# --- Эндпоинты ---
+# =========================
+# 🔹 AGENTS
+# =========================
 
 @app.post("/agents/register")
-def register_agent(data: AgentRegister, db: Session = Depends(get_db)):
-    """Агент регистрируется и получает токен"""
+def register_agent(data: Dict[str, Any], db: Session = Depends(get_db)):
+    """
+    Агент регистрируется.
+    Принимаем ЛЮБЫЕ поля (как у тебя в агенте)
+    """
     token = secrets.token_urlsafe(32)
-    agent = models.Agent(name=data.name, token=token, status="online")
+
+    agent = models.Agent(
+        name=data.get("name", "unknown"),
+        token=token,
+        status="online",
+        last_seen=datetime.utcnow()
+    )
+
     db.add(agent)
     db.commit()
     db.refresh(agent)
-    return {"id": agent.id, "token": token}
+
+    return {
+        "agent_id": agent.id,   # 👈 важно для агента
+        "token": token
+    }
 
 
 @app.post("/agents/heartbeat")
-def heartbeat(data: HeartbeatRequest, db: Session = Depends(get_db)):
-    """Агент сообщает, что жив"""
+def heartbeat(
+    data: Dict[str, Any],
+    x_agent_token: str = Header(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Агент сообщает, что жив
+    """
     agent = db.query(models.Agent).filter(
-        models.Agent.id == data.agent_id,
-        models.Agent.token == data.token
+        models.Agent.token == x_agent_token
     ).first()
+
     if not agent:
-        raise HTTPException(status_code=403, detail="Invalid agent or token")
+        raise HTTPException(status_code=403, detail="Invalid token")
+
     agent.last_seen = datetime.utcnow()
     agent.status = "online"
+
     db.commit()
+
     return {"ok": True}
 
 
 @app.get("/agents")
 def list_agents(db: Session = Depends(get_db)):
-    """Список всех агентов (для UI)"""
-    agents = db.query(models.Agent).all()
-    return agents
+    return db.query(models.Agent).all()
 
+
+# =========================
+# 🔹 TASKS
+# =========================
 
 @app.post("/tasks")
-def create_task(task: TaskCreate, db: Session = Depends(get_db)):
-    """Создать новую задачу для агента"""
+def create_task(task: Dict[str, Any], db: Session = Depends(get_db)):
+    """
+    Создание задачи
+    Пример:
+    {
+        "agent_id": 1,
+        "type": "system_info",
+        "payload": {}
+    }
+    """
     db_task = models.Task(
-        agent_id=task.agent_id,
-        type=task.type,
-        payload=task.payload
+        agent_id=task.get("agent_id"),
+        type=task.get("type"),
+        payload=task.get("payload", {}),
+        status="pending"
     )
+
     db.add(db_task)
     db.commit()
     db.refresh(db_task)
+
     return db_task
 
 
-@app.get("/tasks/next/{agent_id}")
-def get_next_task(agent_id: int, token: str, db: Session = Depends(get_db)):
-    """Агент запрашивает следующую задачу. Возвращает задачу или null"""
-    # Проверка токена
+@app.get("/agents/tasks/next")
+def get_next_task(
+    x_agent_token: str = Header(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Агент получает следующую задачу
+    """
     agent = db.query(models.Agent).filter(
-        models.Agent.id == agent_id,
-        models.Agent.token == token
+        models.Agent.token == x_agent_token
     ).first()
+
     if not agent:
         raise HTTPException(status_code=403, detail="Invalid token")
 
-    # Находим первую pending задачу для этого агента
     task = db.query(models.Task).filter(
-        models.Task.agent_id == agent_id,
+        models.Task.agent_id == agent.id,
         models.Task.status == "pending"
     ).order_by(models.Task.created_at).first()
 
     if not task:
-        return {"task": None}
+        return {}
 
-    # Резервируем задачу
     task.status = "running"
     task.started_at = datetime.utcnow()
+
     db.commit()
 
     return {
-        "task_id": task.id,
+        "id": task.id,
         "type": task.type,
         "payload": task.payload
     }
 
 
-@app.post("/tasks/{task_id}/result")
-def submit_result(task_id: int, result: TaskResultSubmit, db: Session = Depends(get_db)):
-    """Агент отправляет результат выполнения задачи"""
+@app.patch("/tasks/{task_id}")
+def update_task_status(
+    task_id: int,
+    data: Dict[str, Any],
+    x_agent_token: str = Header(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Агент обновляет статус (running и т.д.)
+    """
+    agent = db.query(models.Agent).filter(
+        models.Agent.token == x_agent_token
+    ).first()
+
+    if not agent:
+        raise HTTPException(status_code=403)
+
     task = db.query(models.Task).filter(models.Task.id == task_id).first()
+
     if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    task.status = result.status
-    task.result = result.result
-    task.logs = result.logs
-    task.finished_at = datetime.utcnow()
+        raise HTTPException(status_code=404)
+
+    task.status = data.get("status", task.status)
     db.commit()
+
+    return {"ok": True}
+
+
+@app.post("/tasks/{task_id}/result")
+def submit_result(
+    task_id: int,
+    result: Dict[str, Any],
+    x_agent_token: str = Header(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Агент отправляет результат
+    """
+    agent = db.query(models.Agent).filter(
+        models.Agent.token == x_agent_token
+    ).first()
+
+    if not agent:
+        raise HTTPException(status_code=403)
+
+    task = db.query(models.Task).filter(
+        models.Task.id == task_id
+    ).first()
+
+    if not task:
+        raise HTTPException(status_code=404)
+
+    task.status = result.get("status", "completed")
+    task.result = str(result.get("result"))
+    task.logs = result.get("logs")
+    task.finished_at = datetime.utcnow()
+
+    db.commit()
+
     return {"ok": True}
 
 
 @app.get("/tasks")
 def list_tasks(db: Session = Depends(get_db)):
-    """Список всех задач (для UI)"""
-    tasks = db.query(models.Task).all()
-    return tasks
+    return db.query(models.Task).all()
 
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: int, db: Session = Depends(get_db)):
-    """Получить одну задачу с результатом"""
     task = db.query(models.Task).filter(models.Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404)
