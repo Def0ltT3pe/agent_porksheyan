@@ -1,4 +1,7 @@
-import platform
+#!/usr/bin/env python3
+"""
+Агент для выполнения диагностических задач
+"""
 
 import os
 import sys
@@ -213,27 +216,51 @@ class Agent:
 
         return None
 
+    def send_log(self, task_id: int, log_message: str, level: str = "INFO"):
+        """Отправка лога на сервер"""
+        try:
+            response = requests.post(
+                f"{self.api_url}/tasks/{task_id}/logs",
+                headers={"X-Agent-Token": self.agent_token},
+                json={
+                    "logs": f"[{level}] {log_message}",
+                    "timestamp": datetime.now().isoformat()
+                },
+                timeout=config.API_TIMEOUT
+            )
+            return response.status_code == 200
+        except Exception as e:
+            logger.warning(f"Не удалось отправить лог: {e}")
+            return False
+
+    def log_and_send(self, task_id: int, message: str, level: str = "INFO"):
+        """Логирует в консоль и отправляет на сервер"""
+        # Выводим в консоль
+        if level == "ERROR":
+            logger.error(message)
+        elif level == "WARNING":
+            logger.warning(message)
+        else:
+            logger.info(message)
+
+        # Отправляем на сервер
+        self.send_log(task_id, message, level)
+
     def execute_task(self, task: Task) -> Dict[str, Any]:
         """Выполнение задачи в зависимости от типа"""
         logger.info(f"🔧 Выполнение задачи #{task.id} типа '{task.type}'")
 
         try:
-            if task.type == "system_info":  # work
+            if task.type == "system_info":
                 result = get_system_info()
-            elif task.type == "host_info":  # work
+            elif task.type == "host_info":
                 result = get_host_info()
             elif task.type == "check_port":
-                host = task.payload.get('host') or 'localhost'
-                port = task.payload.get('port') or 80
-
-                # Преобразуем port в int, если нужно
-                try:
-                    port = int(port)
-                except (ValueError, TypeError):
-                    port = 80
-
-                result = check_port(host, port)
-            elif task.type == "network_info":  # work
+                result = check_port(
+                    task.payload.get('host'),
+                    task.payload.get('port')
+                )
+            elif task.type == "network_info":
                 result = get_network_info()
             elif task.type == "run_command":
                 # Используем timeout из конфига или из задачи
@@ -270,110 +297,26 @@ class Agent:
             }
 
     def _check_services(self, services: List[str]) -> Dict[str, Any]:
-        """Проверка статуса сервисов (работает везде)"""
-        import platform
-        import subprocess
-
+        """Проверка статуса сервисов"""
         results = {}
-        system = platform.system()
-
         for service in services:
             try:
-                if system == "Windows":
-                    # Windows: sc query
-                    result = subprocess.run(
-                        ["sc", "query", service],
-                        capture_output=True,
-                        text=True,
-                        timeout=10
-                    )
-
-                    if "RUNNING" in result.stdout:
-                        status = "running"
-                        active = True
-                    elif "STOPPED" in result.stdout:
-                        status = "stopped"
-                        active = False
-                    else:
-                        status = "unknown"
-                        active = False
-
-                    results[service] = {
-                        "status": status,
-                        "active": active,
-                        "os": "windows",
-                        "check_method": "sc query"
-                    }
-
-                elif system == "Linux":
-                    # Linux: systemctl
-                    result = subprocess.run(
-                        ["systemctl", "is-active", service],
-                        capture_output=True,
-                        text=True,
-                        timeout=10
-                    )
-                    results[service] = {
-                        "status": result.stdout.strip(),
-                        "active": result.returncode == 0,
-                        "os": "linux",
-                        "check_method": "systemctl"
-                    }
-
-                elif system == "Darwin":  # macOS
-                    # macOS: launchctl
-                    result = subprocess.run(
-                        ["launchctl", "list", service],
-                        capture_output=True,
-                        text=True,
-                        timeout=10
-                    )
-                    # macOS логика проверки
-                    if result.returncode == 0:
-                        status = "running"
-                        active = True
-                    else:
-                        status = "stopped"
-                        active = False
-
-                    results[service] = {
-                        "status": status,
-                        "active": active,
-                        "os": "macos",
-                        "check_method": "launchctl"
-                    }
-
-                else:
-                    # Другие Unix-подобные (FreeBSD, Solaris и т.д.)
-                    results[service] = {
-                        "status": "unknown",
-                        "active": False,
-                        "os": system,
-                        "error": f"Unsupported OS: {system}"
-                    }
-            except subprocess.TimeoutExpired:
+                import subprocess
+                result = subprocess.run(
+                    ["systemctl", "is-active", service],
+                    capture_output=True, text=True, timeout=10
+                )
                 results[service] = {
-                    "status": "timeout",
-                    "active": False,
-                    "error": "Check timeout"
+                    "status": result.stdout.strip(),
+                    "active": result.returncode == 0
                 }
-            except FileNotFoundError as e:
+            except:
                 results[service] = {
-                    "status": "error",
+                    "status": "unknown",
                     "active": False,
-                    "error": f"Command not found: {e.filename}"
+                    "error": "Cannot check service"
                 }
-            except Exception as e:
-                results[service] = {
-                    "status": "error",
-                    "active": False,
-                    "error": str(e)
-                }
-
-        return {
-            "services": results,
-            "platform": system
-        }
+        return {"services": results}
 
     def _execute_batch_checks(self, checks: List[Dict]) -> Dict[str, Any]:
         """Выполнение пакета проверок"""

@@ -1,4 +1,6 @@
 import os
+import logging
+
 
 class Config:
     API_URL = "http://127.0.0.1:8000"
@@ -32,15 +34,32 @@ class Config:
         return True
 
     def setup_logging(self):
-        import logging
-        logging.basicConfig(level=logging.INFO)
+        """Настройка логирования"""
+        log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 
+        # Консольный логгер
+        console_handler = logging.StreamHandler()
+        console_handler.setFormatter(logging.Formatter(log_format))
 
+        # Файловый логгер (опционально)
+        if self.DEBUG_MODE:
+            file_handler = logging.FileHandler('agent.log', encoding='utf-8')
+            file_handler.setFormatter(logging.Formatter(log_format))
+            logging.basicConfig(
+                level=getattr(logging, self.LOG_LEVEL),
+                handlers=[console_handler, file_handler]
+            )
+        else:
+            logging.basicConfig(
+                level=getattr(logging, self.LOG_LEVEL),
+                handlers=[console_handler]
+            )
 
     def display(self):
         print("=== CONFIG ===")
         for key, value in self.__dict__.items():
             if not key.startswith("_"):
                 print(f"{key}: {value}")
+
 
 config = Config()
