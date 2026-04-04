@@ -22,9 +22,6 @@ def get_db():
         db.close()
 
 
-# =========================
-# 🔹 AGENTS
-# =========================
 
 @app.post("/agents/register")
 def register_agent(data: Dict[str, Any], db: Session = Depends(get_db)):
