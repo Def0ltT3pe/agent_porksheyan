@@ -3,8 +3,9 @@ from sqlalchemy.orm import Session
 from typing import Dict, Any
 import secrets
 from datetime import datetime
+
 from app.database import SessionLocal, engine
-from app import models
+import app.database as models
 from app.redis_client import push_task, pop_task
 
 # Создаём таблицы
@@ -22,6 +23,9 @@ def get_db():
         db.close()
 
 
+# =========================
+# 🔹 AGENTS
+# =========================
 
 @app.post("/agents/register")
 def register_agent(data: Dict[str, Any], db: Session = Depends(get_db)):
@@ -43,7 +47,7 @@ def register_agent(data: Dict[str, Any], db: Session = Depends(get_db)):
     db.refresh(agent)
 
     return {
-        "agent_id": agent.id,   # 👈 важно для агента
+        "agent_id": agent.id,
         "token": token
     }
 
@@ -118,19 +122,19 @@ def get_next_task(
     agent = db.query(models.Agent).filter(
         models.Agent.token == x_agent_token
     ).first()
-
     if not agent:
         raise HTTPException(status_code=403, detail="Invalid token")
 
     task_data = pop_task(agent.id)
-
     if not task_data:
         return {}
+
     task = db.query(models.Task).filter(models.Task.id == task_data["id"]).first()
     if task:
         task.status = "running"
         task.started_at = datetime.utcnow()
         db.commit()
+
     return task_data
 
 

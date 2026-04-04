@@ -13,7 +13,7 @@ def push_task(agent_id: int, task_id: int, task_type: str, payload: dict) -> Non
     }
     redis_client.lpush(queue_name, json.dumps(task))
 
-def pop_task(agent_id: int, timeout: int = 5) -> dict | None:
+def pop_task(agent_id: int, timeout: int = 2) -> dict | None:
     """Агент забирает задачу из своей очереди"""
     queue_name = f"tasks:{agent_id}"
     result = redis_client.brpop(queue_name, timeout=timeout)
