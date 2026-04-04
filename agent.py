@@ -2,6 +2,7 @@
 """
 Агент для выполнения диагностических задач
 """
+import platform
 
 import os
 import sys
@@ -221,16 +222,22 @@ class Agent:
         logger.info(f"🔧 Выполнение задачи #{task.id} типа '{task.type}'")
         
         try:
-            if task.type == "system_info":
+            if task.type == "system_info":#work
                 result = get_system_info()
-            elif task.type == "host_info":
+            elif task.type == "host_info":#work
                 result = get_host_info()
             elif task.type == "check_port":
-                result = check_port(
-                    task.payload.get('host'),
-                    task.payload.get('port')
-                )
-            elif task.type == "network_info":
+                host = task.payload.get('host') or 'localhost'
+                port = task.payload.get('port') or 80
+            
+                # Преобразуем port в int, если нужно
+                try:
+                    port = int(port)
+                except (ValueError, TypeError):
+                    port = 80
+            
+                result = check_port(host, port)
+            elif task.type == "network_info":#work
                 result = get_network_info()
             elif task.type == "run_command":
                 # Используем timeout из конфига или из задачи
@@ -267,27 +274,112 @@ class Agent:
             }
     
     def _check_services(self, services: List[str]) -> Dict[str, Any]:
-        """Проверка статуса сервисов"""
+        """Проверка статуса сервисов (работает везде)"""
+        import platform
+        import subprocess
+    
         results = {}
+        system = platform.system()
+    
         for service in services:
             try:
-                import subprocess
-                result = subprocess.run(
-                    ["systemctl", "is-active", service],
-                    capture_output=True, text=True, timeout=10
-                )
+                if system == "Windows":
+                    # Windows: sc query
+                    result = subprocess.run(
+                        ["sc", "query", service],
+                        capture_output=True, 
+                        text=True, 
+                        timeout=10
+                    )
+                
+                    if "RUNNING" in result.stdout:
+                        status = "running"
+                        active = True
+                    elif "STOPPED" in result.stdout:
+                        status = "stopped"
+                        active = False
+                    else:
+                        status = "unknown"
+                        active = False
+                
+                    results[service] = {
+                        "status": status,
+                        "active": active,
+                        "os": "windows",
+                        "check_method": "sc query"
+                    }
+                
+                elif system == "Linux":
+                    # Linux: systemctl
+                    result = subprocess.run(
+                        ["systemctl", "is-active", service],
+                        capture_output=True, 
+                        text=True, 
+                        timeout=10
+                    )
+                    results[service] = {
+                        "status": result.stdout.strip(),
+                        "active": result.returncode == 0,
+                        "os": "linux",
+                        "check_method": "systemctl"
+                    }
+                
+                elif system == "Darwin":  # macOS
+                    # macOS: launchctl
+                    result = subprocess.run(
+                        ["launchctl", "list", service],
+                        capture_output=True, 
+                        text=True, 
+                        timeout=10
+                    )
+                    # macOS логика проверки
+                    if result.returncode == 0:
+                        status = "running"
+                        active = True
+                    else:
+                        status = "stopped"
+                        active = False
+
+                    results[service] = {
+                        "status": status,
+                        "active": active,
+                        "os": "macos",
+                        "check_method": "launchctl"
+                    }
+
+                else:
+                    # Другие Unix-подобные (FreeBSD, Solaris и т.д.)
+                    results[service] = {
+                        "status": "unknown",
+                        "active": False,
+                        "os": system,
+                        "error": f"Unsupported OS: {system}"
+                    }
+            except subprocess.TimeoutExpired:
                 results[service] = {
-                    "status": result.stdout.strip(),
-                    "active": result.returncode == 0
-                }
-            except:
-                results[service] = {
-                    "status": "unknown",
+                    "status": "timeout",
                     "active": False,
-                    "error": "Cannot check service"
+                    "error": "Check timeout"
                 }
-        return {"services": results}
+            except FileNotFoundError as e:
+                results[service] = {
+                    "status": "error",
+                    "active": False,
+                 "error": f"Command not found: {e.filename}"
+                }
+            except Exception as e:
+                results[service] = {
+                    "status": "error",
+                    "active": False,
+                    "error": str(e)
+                }
     
+        return {
+            "services": results,
+            "platform": system
+        }
+
+
     def _execute_batch_checks(self, checks: List[Dict]) -> Dict[str, Any]:
         """Выполнение пакета проверок"""
         results = []
