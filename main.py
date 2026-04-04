@@ -6,11 +6,11 @@ from datetime import datetime
 
 from app.database import SessionLocal, engine
 from app import models
-from app.core.redis_client import push_task, pop_task
+
 # Создаём таблицы
 models.Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Agent Diagnostic System")
+app = FastAPI(title="Agent_Porksheyan")
 
 
 # --- DB dependency ---
@@ -86,6 +86,15 @@ def list_agents(db: Session = Depends(get_db)):
 
 @app.post("/tasks")
 def create_task(task: Dict[str, Any], db: Session = Depends(get_db)):
+    """
+    Создание задачи
+    Пример:
+    {
+        "agent_id": 1,
+        "type": "system_info",
+        "payload": {}
+    }
+    """
     db_task = models.Task(
         agent_id=task.get("agent_id"),
         type=task.get("type"),
@@ -97,9 +106,6 @@ def create_task(task: Dict[str, Any], db: Session = Depends(get_db)):
     db.commit()
     db.refresh(db_task)
 
-    # Кладём задачу в Redis
-    push_task(db_task.id, db_task.type, db_task.payload)
-
     return db_task
 
 
@@ -108,6 +114,9 @@ def get_next_task(
     x_agent_token: str = Header(...),
     db: Session = Depends(get_db)
 ):
+    """
+    Агент получает следующую задачу
+    """
     agent = db.query(models.Agent).filter(
         models.Agent.token == x_agent_token
     ).first()
@@ -115,23 +124,24 @@ def get_next_task(
     if not agent:
         raise HTTPException(status_code=403, detail="Invalid token")
 
-    # Берём задачу из Redis вместо БД
-    task_data = pop_task(agent.id)
+    task = db.query(models.Task).filter(
+        models.Task.agent_id == agent.id,
+        models.Task.status == "pending"
+    ).order_by(models.Task.created_at).first()
 
-    if not task_data:
+    if not task:
         return {}
 
-    # Обновляем статус в БД
-    task = db.query(models.Task).filter(
-        models.Task.id == task_data["id"]
-    ).first()
+    task.status = "running"
+    task.started_at = datetime.utcnow()
 
-    if task:
-        task.status = "running"
-        task.started_at = datetime.utcnow()
-        db.commit()
+    db.commit()
 
-    return task_data
+    return {
+        "id": task.id,
+        "type": task.type,
+        "payload": task.payload
+    }
 
 
 @app.patch("/tasks/{task_id}")

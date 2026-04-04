@@ -26,5 +26,5 @@ class Task(Base):
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
 
-    result = Column(String, nullable=True)
+    result = Column(JSON, nullable=True)
     logs = Column(String, nullable=True)
