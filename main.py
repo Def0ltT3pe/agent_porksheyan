@@ -3,9 +3,9 @@ from sqlalchemy.orm import Session
 from typing import Dict, Any
 import secrets
 from datetime import datetime
-
 from app.database import SessionLocal, engine
 from app import models
+from app.redis_client import push_task, pop_task
 
 # Создаём таблицы
 models.Base.metadata.create_all(bind=engine)
@@ -105,6 +105,7 @@ def create_task(task: Dict[str, Any], db: Session = Depends(get_db)):
     db.add(db_task)
     db.commit()
     db.refresh(db_task)
+    push_task(agent_id=db_task.agent_id, task_id=db_task.id, task_type=db_task.type, payload=db_task.payload)
 
     return db_task
 
@@ -124,24 +125,16 @@ def get_next_task(
     if not agent:
         raise HTTPException(status_code=403, detail="Invalid token")
 
-    task = db.query(models.Task).filter(
-        models.Task.agent_id == agent.id,
-        models.Task.status == "pending"
-    ).order_by(models.Task.created_at).first()
+    task_data = pop_task(agent.id)
 
-    if not task:
+    if not task_data:
         return {}
-
-    task.status = "running"
-    task.started_at = datetime.utcnow()
-
-    db.commit()
-
-    return {
-        "id": task.id,
-        "type": task.type,
-        "payload": task.payload
-    }
+    task = db.query(models.Task).filter(models.Task.id == task_data["id"]).first()
+    if task:
+        task.status = "running"
+        task.started_at = datetime.utcnow()
+        db.commit()
+    return task_data
 
 
 @app.patch("/tasks/{task_id}")
