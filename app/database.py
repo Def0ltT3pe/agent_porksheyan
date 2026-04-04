@@ -1,4 +1,5 @@
-# database.py
+# database.py (полностью обновлённый файл)
+
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, JSON, Text, Boolean
 from sqlalchemy.orm import sessionmaker, declarative_base, Session
 from datetime import datetime
@@ -30,9 +31,8 @@ class Agent(Base):
     status = Column(String, default="offline")  # online, offline, busy
     last_seen = Column(DateTime, nullable=True)
 
-    # Дополнительные поля для фронтенда
     description = Column(String, nullable=True)
-    tags = Column(JSON, default=[])  # Теги для группировки
+    tags = Column(JSON, default=[])
 
 
 class Task(Base):
@@ -52,15 +52,26 @@ class Task(Base):
     result = Column(Text, nullable=True)
     logs = Column(Text, nullable=True)
 
-    # Дополнительные поля
-    priority = Column(Integer, default=0)  # 0-10, где 10 - наивысший
+    priority = Column(Integer, default=0)
     retry_count = Column(Integer, default=0)
     max_retries = Column(Integer, default=3)
 
 
+class User(Base):
+    """Модель пользователя (клиент, создающий задачи)"""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    username = Column(String, unique=True, index=True, nullable=True)   # опционально
+    email = Column(String, unique=True, index=True, nullable=False)
+    hashed_password = Column(String, nullable=False)
+    token = Column(String, unique=True, index=True, nullable=True)      # сессионный токен
+    role = Column(String, default="user")  # user, admin
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 # ========== DEPENDENCY ==========
 def get_db() -> Session:
-    """Dependency для FastAPI (бекенд)"""
     db = SessionLocal()
     try:
         yield db
@@ -70,7 +81,6 @@ def get_db() -> Session:
 
 # ========== CRUD AGENTS ==========
 def create_agent(db: Session, name: str, token: str, description: str = None, tags: List = None) -> Agent:
-    """Создать нового агента"""
     agent = Agent(
         name=name,
         token=token,
@@ -86,17 +96,14 @@ def create_agent(db: Session, name: str, token: str, description: str = None, ta
 
 
 def get_agent(db: Session, **kwargs) -> Optional[Agent]:
-    """Получить агента по любому полю"""
     return db.query(Agent).filter_by(**kwargs).first()
 
 
 def get_all_agents(db: Session, skip: int = 0, limit: int = 100) -> List[Agent]:
-    """Получить всех агентов (для фронтенда)"""
     return db.query(Agent).offset(skip).limit(limit).all()
 
 
 def update_agent_status(db: Session, agent_id: int, status: str) -> None:
-    """Обновить статус агента"""
     db.query(Agent).filter(Agent.id == agent_id).update({
         "status": status,
         "last_seen": datetime.utcnow()
@@ -105,7 +112,6 @@ def update_agent_status(db: Session, agent_id: int, status: str) -> None:
 
 
 def delete_agent(db: Session, agent_id: int) -> bool:
-    """Удалить агента"""
     agent = db.query(Agent).filter(Agent.id == agent_id).first()
     if agent:
         db.delete(agent)
@@ -116,7 +122,6 @@ def delete_agent(db: Session, agent_id: int) -> bool:
 
 # ========== CRUD TASKS ==========
 def create_task(db: Session, agent_id: int, task_type: str, payload: Dict = None, priority: int = 0) -> Task:
-    """Создать новую задачу"""
     task = Task(
         agent_id=agent_id,
         type=task_type,
@@ -131,12 +136,10 @@ def create_task(db: Session, agent_id: int, task_type: str, payload: Dict = None
 
 
 def get_task(db: Session, task_id: int) -> Optional[Task]:
-    """Получить задачу по ID"""
     return db.query(Task).filter(Task.id == task_id).first()
 
 
 def get_next_task(db: Session, agent_id: int) -> Optional[Task]:
-    """Получить следующую задачу для агента (с учётом приоритета)"""
     return db.query(Task).filter(
         Task.agent_id == agent_id,
         Task.status == "pending"
@@ -144,32 +147,27 @@ def get_next_task(db: Session, agent_id: int) -> Optional[Task]:
 
 
 def get_tasks_by_agent(db: Session, agent_id: int, limit: int = 100) -> List[Task]:
-    """Получить все задачи агента (для фронтенда)"""
     return db.query(Task).filter(
         Task.agent_id == agent_id
     ).order_by(Task.created_at.desc()).limit(limit).all()
 
 
 def get_all_tasks(db: Session, skip: int = 0, limit: int = 100) -> List[Task]:
-    """Получить все задачи (для фронтенда)"""
     return db.query(Task).order_by(Task.created_at.desc()).offset(skip).limit(limit).all()
 
 
 def update_task_status(db: Session, task_id: int, status: str) -> None:
-    """Обновить статус задачи"""
     updates = {"status": status}
-
-    if status == "running" and not db.query(Task).filter(Task.id == task_id).first().started_at:
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if status == "running" and task and not task.started_at:
         updates["started_at"] = datetime.utcnow()
     elif status in ["completed", "failed", "cancelled"]:
         updates["finished_at"] = datetime.utcnow()
-
     db.query(Task).filter(Task.id == task_id).update(updates)
     db.commit()
 
 
 def complete_task(db: Session, task_id: int, result: Any, logs: str = None) -> None:
-    """Завершить задачу успешно"""
     db.query(Task).filter(Task.id == task_id).update({
         "status": "completed",
         "result": str(result),
@@ -180,12 +178,10 @@ def complete_task(db: Session, task_id: int, result: Any, logs: str = None) -> N
 
 
 def fail_task(db: Session, task_id: int, error: str, logs: str = None) -> None:
-    """Отметить задачу как проваленную"""
-    # Увеличиваем счётчик ретраев
     task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        return
     retry_count = (task.retry_count or 0) + 1
-
-    # Если превышен лимит ретраев - окончательно проваливаем
     if retry_count >= (task.max_retries or 3):
         db.query(Task).filter(Task.id == task_id).update({
             "status": "failed",
@@ -195,35 +191,88 @@ def fail_task(db: Session, task_id: int, error: str, logs: str = None) -> None:
             "retry_count": retry_count
         })
     else:
-        # Иначе возвращаем в pending для повторной попытки
         db.query(Task).filter(Task.id == task_id).update({
             "status": "pending",
             "logs": logs,
             "retry_count": retry_count
         })
-
     db.commit()
 
 
 def delete_old_tasks(db: Session, days: int = 30) -> int:
-    """Удалить старые завершённые задачи"""
     from datetime import timedelta
     cutoff_date = datetime.utcnow() - timedelta(days=days)
-
     deleted = db.query(Task).filter(
         Task.status.in_(["completed", "failed"]),
         Task.finished_at < cutoff_date
     ).delete()
-
     db.commit()
     return deleted
 
 
-# ========== СТАТИСТИКА (ДЛЯ ФРОНТЕНДА) ==========
+# ========== CRUD USERS ==========
+def create_user(db: Session, email: str, hashed_password: str, username: str = None, role: str = "user") -> User:
+    """Создать нового пользователя"""
+    user = User(
+        username=username,
+        email=email,
+        hashed_password=hashed_password,
+        role=role,
+        token=None
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def get_user_by_email(db: Session, email: str) -> Optional[User]:
+    """Получить пользователя по email"""
+    return db.query(User).filter(User.email == email).first()
+
+
+def get_user_by_token(db: Session, token: str) -> Optional[User]:
+    """Получить пользователя по токену сессии"""
+    return db.query(User).filter(User.token == token).first()
+
+
+def get_user_by_id(db: Session, user_id: int) -> Optional[User]:
+    """Получить пользователя по ID"""
+    return db.query(User).filter(User.id == user_id).first()
+
+
+def update_user_token(db: Session, user_id: int, token: str) -> None:
+    """Обновить токен пользователя (при логине)"""
+    db.query(User).filter(User.id == user_id).update({"token": token})
+    db.commit()
+
+
+def clear_user_token(db: Session, user_id: int) -> None:
+    """Очистить токен (выход)"""
+    db.query(User).filter(User.id == user_id).update({"token": None})
+    db.commit()
+
+
+def get_all_users(db: Session, skip: int = 0, limit: int = 100) -> List[User]:
+    """Получить список пользователей (для администрирования)"""
+    return db.query(User).offset(skip).limit(limit).all()
+
+
+def delete_user(db: Session, user_id: int) -> bool:
+    """Удалить пользователя"""
+    user = db.query(User).filter(User.id == user_id).first()
+    if user:
+        db.delete(user)
+        db.commit()
+        return True
+    return False
+
+
+# ========== СТАТИСТИКА ==========
 def get_system_statistics(db: Session) -> Dict[str, Any]:
-    """Получить общую статистику системы"""
     agents = db.query(Agent).all()
     tasks = db.query(Task).all()
+    users = db.query(User).count()
 
     return {
         "agents": {
@@ -238,29 +287,28 @@ def get_system_statistics(db: Session) -> Dict[str, Any]:
             "running": len([t for t in tasks if t.status == "running"]),
             "completed": len([t for t in tasks if t.status == "completed"]),
             "failed": len([t for t in tasks if t.status == "failed"])
+        },
+        "users": {
+            "total": users
         }
     }
 
 
 def get_task_statistics_by_type(db: Session) -> Dict[str, Dict]:
-    """Статистика по типам задач"""
     tasks = db.query(Task).all()
     stats = {}
-
     for task in tasks:
         if task.type not in stats:
             stats[task.type] = {"total": 0, "completed": 0, "failed": 0}
-
         stats[task.type]["total"] += 1
         if task.status == "completed":
             stats[task.type]["completed"] += 1
         elif task.status == "failed":
             stats[task.type]["failed"] += 1
-
     return stats
 
 
 # ========== ИНИЦИАЛИЗАЦИЯ ==========
 Base.metadata.create_all(bind=engine)
 print(f"✅ База данных инициализирована: {DATABASE_URL}")
-print(f"📊 Таблицы: agents, tasks")
+print(f"📊 Таблицы: agents, tasks, users")
