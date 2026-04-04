@@ -1,4 +1,4 @@
-# Agent Diagnostic System
+# Agent Porksheyan
 
 > Система распределённого мониторинга и выполнения задач с использованием агентов, очереди задач и REST API.
 
@@ -25,8 +25,8 @@
 
 ```
 Agent → FastAPI → Database
-                ↓
-              Redis
+           ↓
+         Redis
 ```
 
 ---
